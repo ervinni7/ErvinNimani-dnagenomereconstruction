@@ -688,3 +688,64 @@ def banded_alignment(a, b, band, need_ops=True):
             j -= 1
     ops.reverse()
     return cost, ops
+
+def genome_fraction(sequence, target, k=21):
+    """Sa përqind e k-merëve të target gjenden te sequence, d.m.th. sa pjesë e ADN-së
+    së vërtetë u rindërtua. Matet shpejt edhe kur rindërtimi është i paplotë."""
+    kmers = set()
+    for i in range(len(sequence) - k + 1):
+        kmers.add(sequence[i:i + k])
+    found = 0
+    for i in range(len(target) - k + 1):
+        if target[i:i + k] in kmers:
+            found += 1
+    return round(100 * found / max(1, len(target) - k + 1), 2)
+
+
+def orient_like(sequence, target, k=15):
+    """Kthen sekuencën në drejtimin (përpara ose komplementi i kundërt)
+    që ka më shumë k-merë të përbashkët me target."""
+    kmers = set()
+    for i in range(len(target) - k + 1):
+        kmers.add(target[i:i + k])
+    reverse = reverse_complement(sequence)
+    forward_hits = 0
+    reverse_hits = 0
+    for i in range(len(sequence) - k + 1):
+        if sequence[i:i + k] in kmers:
+            forward_hits += 1
+        if reverse[i:i + k] in kmers:
+            reverse_hits += 1
+    return sequence if forward_hits >= reverse_hits else reverse
+
+def find_variants(reference, sequence):
+    """Gjen dallimet e ADN-së së rindërtuar kundrejt referencës (nëse jepet).
+    Përdor përputhjen globale (align) dhe bashkon shtimet/fshirjet e njëpasnjëshme.
+    Në zona të përsëritura, pozicioni i shtimit/fshirjes mund të mos jetë unik.
+    Kthen None kur rindërtimi është shumë i ndryshëm nga referenca për t'u krahasuar."""
+    cost, ops = align(reference, sequence)
+    if ops is None:
+        return None
+    result = []
+    k = 0
+    while k < len(ops):
+        kind, i, j = ops[k]
+        if kind == 'X':
+            result.append({'type': 'SNP', 'position': i + 1,
+                           'ref': reference[i], 'alt': sequence[j]})
+            k += 1
+        elif kind == 'D':
+            removed = ''
+            while k < len(ops) and ops[k][0] == 'D':
+                removed += reference[ops[k][1]]
+                k += 1
+            result.append({'type': 'DEL', 'position': i + 1, 'ref': removed, 'alt': '-'})
+        elif kind == 'I':
+            added = ''
+            while k < len(ops) and ops[k][0] == 'I':
+                added += sequence[ops[k][2]]
+                k += 1
+            result.append({'type': 'INS', 'position': i + 1, 'ref': '-', 'alt': added})
+        else:
+            k += 1
+    return result
