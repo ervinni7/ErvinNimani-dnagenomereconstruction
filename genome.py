@@ -749,3 +749,38 @@ def find_variants(reference, sequence):
         else:
             k += 1
     return result
+
+def assemble(reads, k=11, min_overlap=42, max_error=.09, max_candidates=8):
+    """reads: lista e (sekuenca, cilësia); cilësia është None kur reads vijnë nga FASTA."""
+    t0 = time.perf_counter()
+    # Reads më të shkurtër se mbivendosja minimale nuk mund të lidhen me asnjë tjetër.
+    usable = [(seq, quality) for seq, quality in reads if len(seq) > max(k, min_overlap)]
+    unique, duplicates = remove_duplicates(usable)
+    if not unique:
+        raise ValueError('No reads longer than --k and --min-overlap')
+    sequences = oriented_reads([seq for seq, quality in unique])
+    edges, stats = build_overlap_graph(sequences, k, min_overlap, max_error,
+                                      max_candidates)
+    t1 = time.perf_counter()
+    backbone, path, path_edges, dfs_stats = dfs_backtracking(sequences, edges)
+    t2 = time.perf_counter()
+    consensus, polish_stats = polish(backbone, unique)
+    t3 = time.perf_counter()
+    stats.update(dfs_stats)
+    stats.update(polish_stats)
+    stats.update({'input_reads': len(reads),
+                  'short_reads_removed': len(reads) - len(usable),
+                  'duplicate_reads_removed': duplicates,
+                  'unique_reads': len(unique),
+                  'reads_incorporated_pct': round(100 * polish_stats['reads_mapped'] / len(unique), 2),
+                  'quality_scores_used': unique[0][1] is not None,
+                  'path_reads': len(path),
+                  'reconstruction_length': len(consensus),
+                  'backbone_length': len(backbone),
+                  'mean_path_overlap_identity': round(statistics.mean(e.identity for e in path_edges), 5)
+                          if path_edges else None,
+                  'overlap_seconds': round(t1 - t0, 3),
+                  'dfs_seconds': round(t2 - t1, 3),
+                  'polish_seconds': round(t3 - t2, 3)})
+    return consensus, stats
+
