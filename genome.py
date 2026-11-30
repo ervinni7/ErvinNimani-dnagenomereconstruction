@@ -784,3 +784,108 @@ def assemble(reads, k=11, min_overlap=42, max_error=.09, max_candidates=8):
                   'polish_seconds': round(t3 - t2, 3)})
     return consensus, stats
 
+def run(args):
+    out = Path(args.output)
+    out.mkdir(parents=True, exist_ok=True)
+    genome_info = {}
+    if args.reads:
+        reads = read_reads(Path(args.reads))
+        if not reads:
+            raise ValueError(f'No reads found in {args.reads}')
+        reference = read_genome(Path(args.reference))[1] if args.reference else None
+        truth = read_genome(Path(args.truth))[1] if args.truth else None
+    else:
+        # Gjenomi fillestar është REAL; vetëm mutacionet dhe reads simulohen.
+        genome_name, reference, removed = read_genome(Path(args.genome))
+        if args.genome_length:
+            reference = reference[:args.genome_length]  # p.sh. për testin e shkallëzueshmërisë
+        truth, records, variants = simulate(reference, args.num_reads, args.read_length,
+                                            args.error_rate, args.indel_rate, args.seed,
+                                            args.length_spread, args.duplicate_rate,
+                                            args.coverage_variation)
+        total_bases = 0
+        for name, seq, quality in records:
+            total_bases += len(seq)
+        genome_info = {'genome_name': genome_name,
+                       'genome_length': len(reference),
+                       'genome_bases_removed': removed,
+                       'coverage': round(total_bases / len(reference), 2)}
+        write_fastq(out/'reads.fastq', records)
+        write_fasta(out/'reference.fasta', [(genome_name, reference)])
+        write_fasta(out/'true_sample.fasta', [('simulated_truth', truth)])
+        (out/'planted_mutations.json').write_text(json.dumps(variants, indent=2))
+        # Variantet standardizohen me të njëjtën mënyrë përputhjeje si gjatë zbulimit;
+        # te bazat e përsëritura, një shtim/fshirje mund të ketë disa pozicione të barasvlershme.
+        canonical_variants = find_variants(reference, truth)
+        (out/'expected_mutations.json').write_text(json.dumps(canonical_variants, indent=2))
+        reads = [(seq, quality) for name, seq, quality in records]
+    # Matim memorien RAM të procesit pa përcjellë veçmas çdo alokim të algoritmit.
+    # Pa bibliotekën psutil, memoria RSS shfaqet si e panjohur, jo si vlerë e sajuar.
+    try:
+        import psutil
+        process = psutil.Process(os.getpid())
+        memory_before = process.memory_info().rss
+    except ImportError:
+        process = None
+        memory_before = None
+    memory_peak = [memory_before]
+    stop_event = threading.Event()
+    def memory_sampler():
+        while not stop_event.wait(.05):
+            try:
+                memory_peak[0] = max(memory_peak[0], process.memory_info().rss)
+            except Exception:
+                pass
+    sampler = threading.Thread(target=memory_sampler, daemon=True) if process else None
+    if sampler:
+        sampler.start()
+    start = time.perf_counter()
+    try:
+        sequence, report = assemble(reads, args.k, args.min_overlap,
+                                    args.max_overlap_error, args.max_candidates)
+    finally:
+        stop_event.set()
+        if sampler:
+            sampler.join()
+    duration = time.perf_counter() - start
+    memory_after = process.memory_info().rss if process else None
+    if memory_after is not None:
+        memory_peak[0] = max(memory_peak[0], memory_after)
+    report.update(genome_info)
+    # Orientimi ndaj referencës mund të jetë i kundërt: zgjedhim drejtimin me më shumë
+    # k-merë të përbashkët dhe pastaj llogarisim distancën e saktë të editimit.
+    if truth:
+        sequence = orient_like(sequence, truth)
+        distance = align(sequence, truth, need_ops=False)[0]
+        report['truth_length'] = len(truth)
+        report['genome_fraction_pct'] = genome_fraction(sequence, truth)
+        report['edit_distance_to_truth'] = distance
+        report['accuracy_pct'] = (None if distance is None else
+                                  round(100*(1-distance/max(len(truth),len(sequence))), 4))
+    elif reference:
+        # Zgjedhim drejtimin më të ngjashëm me referencën, pa pretenduar saktësi të matur.
+        sequence = orient_like(sequence, reference)
+    detected = find_variants(reference, sequence) if reference else None
+    if reference and detected is None:
+        report['variants_note'] = 'skipped: reconstruction too different from the reference'
+    if detected is not None:
+        (out/'detected_variants.json').write_text(json.dumps(detected, indent=2))
+        report['variants_reported'] = len(detected)
+        if not args.reads:  # vetëm simulimi ka mutacione të vërteta të njohura paraprakisht
+            def signature(variant):
+                return (variant['type'], variant['position'], variant['ref'], variant['alt'])
+            expected = {signature(v) for v in canonical_variants}
+            found = {signature(v) for v in detected}
+            report['mutations_detected_exactly'] = len(expected & found)
+            report['mutations_expected'] = len(expected)
+            report['variant_precision'] = round(len(expected & found)/len(found), 4) if found else None
+            report['variant_recall'] = round(len(expected & found)/len(expected), 4)
+
+    write_fasta(out/'reconstructed.fasta', [('assembled_genome', sequence)])
+    report['execution_seconds'] = round(duration, 3)
+    report['peak_rss_memory_mib'] = round(memory_peak[0]/1024**2, 2) if memory_peak[0] is not None else None
+    report['rss_memory_end_mib'] = round(memory_after/1024**2, 2) if memory_after is not None else None
+    report['rss_memory_start_mib'] = round(memory_before/1024**2, 2) if memory_before is not None else None
+    report['memory_note'] = 'Peak process RSS sampled every 50ms (requires optional psutil); includes interpreter memory'
+    (out/'report.json').write_text(json.dumps(report, indent=2))
+    return report
