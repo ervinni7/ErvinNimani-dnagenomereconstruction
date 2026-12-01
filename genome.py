@@ -889,3 +889,136 @@ def run(args):
     report['memory_note'] = 'Peak process RSS sampled every 50ms (requires optional psutil); includes interpreter memory'
     (out/'report.json').write_text(json.dumps(report, indent=2))
     return report
+
+def format_terminal_report(report: dict, output_dir: str = 'results') -> str:
+    """Përgatit raport të lexueshëm për terminalin pa ndryshuar JSON-in.
+
+    Të gjitha shifrat merren nga raporti real; vlerat që mungojnë mbeten të panjohura.
+    """
+    def num(value, digits=0):
+        if value is None:
+            return 'N/A'
+        return f'{value:,.{digits}f}' if digits else f'{value:,}'
+
+    def percent(value, digits=2):
+        return 'N/A' if value is None else f'{value * 100:.{digits}f}%'
+
+    def pct_number(value, digits=2):
+        return 'N/A' if value is None else f'{value:.{digits}f}%'
+
+    def seconds(value):
+        return 'N/A' if value is None else f'{value:.3f} sekonda'
+
+    def section(title):
+        lines.extend(['', f'  {title}', '  ' + '─' * 62])
+
+    def item(label, value):
+        lines.append(f'  {label:<35} {value}')
+
+    lines = [
+        '',
+        '  ╔' + '═' * 62 + '╗',
+        '  ║' + 'DNA GENOME RECONSTRUCTION'.center(62) + '║',
+        '  ║' + 'Backtracking / DFS'.center(62) + '║',
+        '  ╚' + '═' * 62 + '╝',
+    ]
+
+    section('01  REZULTATI I RINDËRTIMIT')
+    if report.get('genome_name'):
+        item('Gjenomi fillestar (real)', report['genome_name'])
+        item('Gjatësia e gjenomit real', f"{num(report.get('genome_length'))} bp")
+        if report.get('genome_bases_removed'):
+            item('Shkronja jo-ACGT të hequra', num(report['genome_bases_removed']))
+    distance = report.get('edit_distance_to_truth')
+    if distance == 0:
+        item('Statusi', 'SAKTË - pa gabime ndaj ADN-së së vërtetë')
+    elif distance is None and report.get('truth_length') is not None:
+        item('Statusi', 'I PAPLOTË - shumë ndryshe nga ADN-ja e vërtetë')
+    elif distance is not None:
+        item('Statusi', 'PËRFUNDUAR - ka dallime nga ADN-ja e vërtetë')
+    else:
+        item('Statusi', 'PËRFUNDUAR - pa ADN truth për verifikim')
+    item('Reads në hyrje', num(report.get('input_reads')))
+    if report.get('duplicate_reads_removed'):
+        item('Reads të dyfishta të hequra', num(report['duplicate_reads_removed']))
+    if report.get('short_reads_removed'):
+        item('Reads shumë të shkurtra të hequra', num(report['short_reads_removed']))
+    if report.get('coverage') is not None:
+        item('Mbulimi mesatar (coverage)', f"{report['coverage']:.1f}x")
+    if report.get('quality_scores_used') is not None:
+        item('Cilësia e bazave (FASTQ)',
+             'po - peshon votat e konsensusit' if report['quality_scores_used'] else 'jo (FASTA)')
+    if report.get('reads_mapped') is not None:
+        item('Reads të përdorura në konsensus',
+             f"{num(report['reads_mapped'])} / {num(report.get('unique_reads'))} "
+             f"({pct_number(report.get('reads_incorporated_pct'))})")
+    item('Gjatësia e ADN-së', f"{num(report.get('reconstruction_length'))} bp")
+    if report.get('truth_length') is not None:
+        item('Gjatësia e ADN-së së vërtetë', f"{num(report['truth_length'])} bp")
+    if report.get('genome_fraction_pct') is not None:
+        item('Pjesa e ADN-së së rindërtuar', pct_number(report['genome_fraction_pct']))
+    item('Saktësia ndaj truth', pct_number(report.get('accuracy_pct'), 3))
+    item('Edit distance ndaj truth', num(distance))
+
+    section('02  OVERLAPS DHE GRAFI')
+    item('Çifte kandidate nga k-mer', num(report.get('candidate_pairs')))
+    item('Krahasime alignment', num(report.get('alignments')))
+    item('Krahasime pa indeksim', num(report.get('naive_oriented_comparisons')))
+    naive = report.get('naive_oriented_comparisons')
+    aligned = report.get('alignments')
+    if naive and aligned is not None:
+        item('Krahasime të shmangura', f'{max(0, (1 - aligned / naive) * 100):.2f}%')
+    item('Lidhje overlap në graf', num(report.get('overlaps')))
+    item('Cilësia mesatare e backbone', percent(report.get('mean_path_overlap_identity')))
+    item('Editime mesatare gjatë mapping', num(report.get('mean_alignment_edits'), 3))
+    item('Korrigjime nga konsensusi', num(report.get('consensus_changes')))
+
+    section('03  BACKTRACKING / DFS')
+    item('Reads në rrugën backbone', num(report.get('path_reads')))
+    item('Gjatësia e backbone', f"{num(report.get('backbone_length'))} bp")
+    item('Nyje të vizituara (thirrje DFS)', num(report.get('dfs_steps')))
+    item('Kthime mbrapa (backtracking)', num(report.get('dfs_backtracks')))
+    item('Degë të prera (pruning)', num(report.get('dfs_pruned')))
+    item('Rrugë pa dalje', num(report.get('dfs_dead_ends')))
+    item('Pika fillimi të provuara', num(report.get('dfs_start_nodes')))
+    complete = report.get('dfs_complete')
+    if complete is None:
+        item('Kërkimi DFS', 'N/A')
+    elif complete:
+        item('Kërkimi DFS', 'i plotë')
+    else:
+        item('Kërkimi DFS', 'u ndal te kufiri i hapave')
+
+    section('04  MUTACIONET')
+    if report.get('variants_note'):
+        item('Statusi', 'U anashkalua - rindërtimi ndryshon shumë nga referenca')
+    elif report.get('variants_reported') is None:
+        item('Statusi', 'Nuk ka referencë për krahasim')
+    else:
+        item('Variante të raportuara', num(report['variants_reported']))
+        if report.get('mutations_expected') is not None:
+            item('Mutacione të identifikuara saktë',
+                 f"{num(report.get('mutations_detected_exactly'))} / "
+                 f"{num(report['mutations_expected'])}")
+            item('Precision', percent(report.get('variant_precision')))
+            item('Recall', percent(report.get('variant_recall')))
+        else:
+            item('Verifikimi', 'Nuk ka mutacione të njohura për testim')
+
+    section('05  PERFORMANCA')
+    item('Koha e ekzekutimit', seconds(report.get('execution_seconds')))
+    item('  - grafi i mbivendosjeve', seconds(report.get('overlap_seconds')))
+    item('  - DFS / backtracking', seconds(report.get('dfs_seconds')))
+    item('  - konsensusi (polish)', seconds(report.get('polish_seconds')))
+    peak = report.get('peak_rss_memory_mib')
+    item('Memoria maksimale (RSS)', f'{peak:.2f} MiB' if peak is not None else 'N/A - instalo psutil')
+
+    section('06  SKEDARËT E REZULTATEVE')
+    item('Raporti i plotë', str(Path(output_dir) / 'report.json'))
+    item('ADN e rindërtuar', str(Path(output_dir) / 'reconstructed.fasta'))
+    if report.get('variants_reported') is not None:
+        item('Variacionet', str(Path(output_dir) / 'detected_variants.json'))
+
+    lines.append('  ' + '─' * 62)
+    lines.append('')
+    return '\n'.join(lines)
