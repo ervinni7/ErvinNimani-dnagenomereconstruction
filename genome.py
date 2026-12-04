@@ -253,6 +253,31 @@ def remove_duplicates(reads):
     return unique, len(reads) - len(unique)
 
 
+def hamming_overlap(a: str, b: str, shift: int, min_overlap: int, max_mismatch=.025):
+    """Rruga e shpejtë para programimit dinamik: provon mbivendosjen pikërisht te zhvendosja
+    e votuar nga k-merët, pa shtime/fshirje, duke numëruar vetëm bazat e ndryshme (distanca
+    Hamming). Shumica e mbivendosjeve kanë vetëm zëvendësime, prandaj për to kjo mjafton dhe
+    është shumë herë më e shpejtë se programimi dinamik. Pranohet vetëm kur ndryshimet janë
+    shumë pak dhe 3 bazat e fundit përputhen (një shtim ose fshirje afër fundit do t'i prishte);
+    rastet e tjera i lihen programimit dinamik.
+    Kthen (zhvendosja, baza të përdorura nga B, mbivendosja, ngjashmëria) ose None."""
+    overlap = len(a) - shift
+    if shift < 3 or overlap < min_overlap or len(b) - overlap < 3:
+        return None
+    tail_a = a[shift:]
+    head_b = b[:overlap]
+    if tail_a[-3:] != head_b[-3:]:
+        return None
+    allowed = max_mismatch * overlap
+    mismatches = 0
+    for ca, cb in zip(tail_a, head_b):
+        if ca != cb:
+            mismatches += 1
+            if mismatches > allowed:
+                return None
+    return shift, overlap, overlap, 1 - mismatches / overlap
+
+
 def approximate_overlap(a: str, b: str, estimated_shift: int,
                         min_overlap: int, max_error: float, padding=7, band=10):
     """Gjen mbivendosjen e përafërt me programim dinamik (edit distance).
@@ -316,14 +341,25 @@ def approximate_overlap(a: str, b: str, estimated_shift: int,
             best = (rank, shift, j, overlap, identity)
     return best[1:] if best else None
 
+
 def build_overlap_graph(sequences, k=11, min_overlap=42, max_error=.09,
                         max_candidates=8, max_edges=4, stride=4):
+    """Indekson k-merët e reads në të dy orientimet (k-mer hashing, indeks i kundërt).
+    Në indeks ruhet vetëm çdo i `stride`-ti k-mer i çdo read-i; kërkimi bëhet me të
+    gjithë k-merët e read-it tjetër. Çdo mbivendosje prej >= min_overlap bazash përmban
+    gjithsesi disa k-merë të ruajtur, ndërsa memoria dhe votimi bien rreth `stride` herë.
+    Kontrollon në detaje vetëm një pjesë të vogël të çifteve kandidate.
+    Për çdo read mjaftojnë `max_edges` lidhje të mira (alternativat për DFS-në);
+    kandidatët e tjerë nuk krahasohen, që të shmangim punë të panevojshme.
+    Grafi është i drejtuar; lidhjet vlerësohen nga gjatësia dhe cilësia e përputhjes."""
+    # Çdo hyrje e indeksit ruhet si një numër i vetëm (read * width + pozicioni) në vend
+    # të çiftit (read, pozicioni): e njëjta informatë me rreth 30% më pak memorie.
     width = max(len(s) for s in sequences) + 1
     index = defaultdict(list)
     for node, s in enumerate(sequences):
         for p in range(0, len(s) - k + 1, stride):
             index[s[p:p+k]].append(node * width + p)
-        # Heqim k-merët shumë të shpeshtë: një k-mer që shfaqet më shumë se 10 herë mbi
+    # Heqim k-merët shumë të shpeshtë: një k-mer që shfaqet më shumë se 10 herë mbi
     # mesataren vjen nga një zonë e përsëritur (p.sh. elementet REP te E. coli, me qindra
     # kopje) dhe do të krijonte shumë çifte kandidate të rreme.
     total = 0
@@ -332,6 +368,7 @@ def build_overlap_graph(sequences, k=11, min_overlap=42, max_error=.09,
     frequency_cap = max(60, 10 * total // max(1, len(index)))
     edges = defaultdict(list)
     comparisons = 0
+    dp_comparisons = 0
     candidates_seen = 0
     for node, s in enumerate(sequences):
         votes = defaultdict(Counter)
@@ -340,7 +377,7 @@ def build_overlap_graph(sequences, k=11, min_overlap=42, max_error=.09,
             if len(occurrences) > frequency_cap:
                 continue
             for entry in occurrences:
-                other, q = divmod(entry, width)
+                other, q = divmod(entry, width)  # read-i tjetër dhe pozicioni i k-merit në të
                 if other // 2 == node // 2:
                     continue
                 shift = p - q
@@ -359,11 +396,15 @@ def build_overlap_graph(sequences, k=11, min_overlap=42, max_error=.09,
             if len(edges[node]) == max_edges:
                 break
             comparisons += 1
-            result = approximate_overlap(s, sequences[other], shift, min_overlap, max_error)
+            # Së pari rruga e shpejtë (vetëm zëvendësime); programimi dinamik vetëm kur duhet.
+            result = hamming_overlap(s, sequences[other], shift, min_overlap)
+            if result is None:
+                dp_comparisons += 1
+                result = approximate_overlap(s, sequences[other], shift, min_overlap, max_error)
             if result:
                 real_shift, b_used, ov, identity = result
                 edges[node].append(Edge(node, other, real_shift, b_used, ov, identity, support))
-                edges[node].sort(key=lambda e: e.score, reverse=True)
+        edges[node].sort(key=lambda e: e.score, reverse=True)
     # Cilësia mesatare e të gjitha mbivendosjeve të gjetura (ngjashmëria e përputhjes).
     overlaps_found = 0
     identity_sum = 0.0
@@ -372,9 +413,10 @@ def build_overlap_graph(sequences, k=11, min_overlap=42, max_error=.09,
             overlaps_found += 1
             identity_sum += e.identity
     return edges, {'candidate_pairs': candidates_seen, 'alignments': comparisons,
-                   'overlaps': overlaps_found,
+                   'dp_alignments': dp_comparisons, 'overlaps': overlaps_found,
                    'mean_overlap_identity': round(identity_sum / overlaps_found, 5) if overlaps_found else None,
                    'naive_oriented_comparisons': len(sequences) * (len(sequences) - 2)}
+
 
 def dfs_backtracking(sequences, edges, tolerance=10, max_steps=None):
     """Gjen rrugën (backbone) në grafin e mbivendosjeve me DFS dhe BACKTRACKING.
@@ -386,9 +428,17 @@ def dfs_backtracking(sequences, edges, tolerance=10, max_steps=None):
       2. Shkojmë thellë (DFS) derisa rruga të mos vazhdojë më dhe e krahasojmë
          me rrugën më të mirë të gjetur deri tani.
       3. Kthehemi mbrapa (backtracking): heqim read-in e fundit dhe provojmë
-         alternativën tjetër. Ndryshe nga greedy, nëse një zgjedhje të çon në
-         rrugë pa dalje, algoritmi nuk ngec, por provon rrugët e tjera."""
+         alternativën tjetër. Nëse një zgjedhje të çon në rrugë pa dalje,
+         algoritmi nuk ngec, por provon rrugët e tjera.
 
+    Krasitja (pruning): brenda të njëjtit kërkim (nga e njëjta pikë fillimi) çdo read
+    vizitohet vetëm një herë, si te DFS-ja klasike, sepse vazhdimet prej tij janë
+    provuar tashmë. Kjo e mban kohën lineare dhe pengon që rruga të kalojë dy herë
+    nëpër një zonë të përsëritur (gjë që do ta zgjaste ADN-në artificialisht).
+    Një read i vizituar nga një kërkim i mëparshëm rivizitohet vetëm nëse tani
+    arrijmë me rrugë qartësisht më të gjatë (më shumë se `tolerance` baza; dallimet
+    e vogla vijnë nga gabimet e leximit), p.sh. kur fillimi i parë s'ishte fillimi i ADN-së.
+    `max_steps` siguron që kërkimi të përfundojë gjithmonë."""
     if max_steps is None:
         max_steps = 100 * len(sequences)  # kufi sigurie, shumë më i madh se nevoja
     # Numërojmë lidhjet hyrëse: reads pa lidhje hyrëse janë fillime të mundshme të ADN-së.
@@ -474,6 +524,7 @@ def dfs_backtracking(sequences, edges, tolerance=10, max_steps=None):
         parts.append(sequences[e.dst][e.target_consumed:])
     return ''.join(parts), best['path'], best['links'], stats
 
+
 def local_alignment(read: str, reference_window: str, diagonal=12, band=10):
     """Përputh një read me një zonë të sekuencës duke përdorur edit distance.
     Skajet e zonës mund të mbeten të papërdorura, pa penalizim.
@@ -523,6 +574,7 @@ def local_alignment(read: str, reference_window: str, diagonal=12, band=10):
             j -= 1
     ops.reverse()
     return cost, j, end, ops
+
 
 def polish(backbone, reads, k=12, max_error=.15):
     """Rivendos TË GJITHA reads mbi backbone dhe ndërton konsensusin.
@@ -596,7 +648,9 @@ def polish(backbone, reads, k=12, max_error=.15):
         # Reads që kalojnë mbi hapësirën i mund të mbështesin një sekuencë të shtuar.
         if i in insert_votes:
             inserted, count = insert_votes[i].most_common(1)[0]
-            if count > gap_cover[i] / 2 and count >1:
+            # Duhen shumica e reads që kalojnë mbi hapësirën dhe të paktën 2 reads:
+            # një read i vetëm nuk e ndryshon kurrë konsensusin.
+            if count > gap_cover[i] / 2 and count > 1:
                 output.append(inserted)
                 corrections += len(inserted)
         if i == n:
@@ -616,6 +670,7 @@ def polish(backbone, reads, k=12, max_error=.15):
             corrections += 1
     return ''.join(output), {'reads_mapped': mapped, 'consensus_changes': corrections,
                              'mean_alignment_edits': round(statistics.mean(edits), 3) if edits else None}
+
 
 def banded_alignment(a, b, band, need_ops=True):
     """Needleman-Wunsch (përputhje globale) që llogarit vetëm qelizat me |i - j| <= band.
@@ -683,6 +738,7 @@ def banded_alignment(a, b, band, need_ops=True):
     ops.reverse()
     return cost, ops
 
+
 def align(a, b, need_ops=True, max_cells=300000000):
     """Përputhje globale e saktë (distanca Levenshtein + veprimet) për dy sekuenca.
     Fillojmë me brez të ngushtë. Nëse kostoja del më e madhe se brezi, rruga më e
@@ -698,6 +754,7 @@ def align(a, b, need_ops=True, max_cells=300000000):
         if cost <= band or band >= len(a) + len(b):
             return cost, ops
         band *= 2
+
 
 def genome_fraction(sequence, target, k=21):
     """Sa përqind e k-merëve të target gjenden te sequence, d.m.th. sa pjesë e ADN-së
@@ -727,6 +784,7 @@ def orient_like(sequence, target, k=15):
         if reverse[i:i + k] in kmers:
             reverse_hits += 1
     return sequence if forward_hits >= reverse_hits else reverse
+
 
 def find_variants(reference, sequence):
     """Gjen dallimet e ADN-së së rindërtuar kundrejt referencës (nëse jepet).
@@ -759,6 +817,7 @@ def find_variants(reference, sequence):
         else:
             k += 1
     return result
+
 
 def assemble(reads, k=11, min_overlap=42, max_error=.09, max_candidates=8):
     """reads: lista e (sekuenca, cilësia); cilësia është None kur reads vijnë nga FASTA."""
@@ -793,6 +852,7 @@ def assemble(reads, k=11, min_overlap=42, max_error=.09, max_candidates=8):
                   'dfs_seconds': round(t2 - t1, 3),
                   'polish_seconds': round(t3 - t2, 3)})
     return consensus, stats
+
 
 def run(args):
     out = Path(args.output)
@@ -900,6 +960,8 @@ def run(args):
     (out/'report.json').write_text(json.dumps(report, indent=2))
     return report
 
+
+
 def format_terminal_report(report: dict, output_dir: str = 'results') -> str:
     """Përgatit raport të lexueshëm për terminalin pa ndryshuar JSON-in.
 
@@ -973,12 +1035,13 @@ def format_terminal_report(report: dict, output_dir: str = 'results') -> str:
     section('02  OVERLAPS DHE GRAFI')
     item('Çifte kandidate nga k-mer', num(report.get('candidate_pairs')))
     item('Krahasime alignment', num(report.get('alignments')))
+    item('  - prej tyre me programim dinamik', num(report.get('dp_alignments')))
     item('Krahasime pa indeksim', num(report.get('naive_oriented_comparisons')))
     naive = report.get('naive_oriented_comparisons')
     aligned = report.get('alignments')
     if naive and aligned is not None:
         item('Krahasime të shmangura', f'{max(0, (1 - aligned / naive) * 100):.2f}%')
-        item('Lidhje overlap në graf', num(report.get('overlaps')))
+    item('Lidhje overlap në graf', num(report.get('overlaps')))
     item('Cilësia mesatare e mbivendosjeve', percent(report.get('mean_overlap_identity')))
     item('Cilësia mesatare e backbone', percent(report.get('mean_path_overlap_identity')))
     item('Editime mesatare gjatë mapping', num(report.get('mean_alignment_edits'), 3))
@@ -1034,6 +1097,7 @@ def format_terminal_report(report: dict, output_dir: str = 'results') -> str:
     lines.append('')
     return '\n'.join(lines)
 
+
 def recommended_reads(genome_length, read_length):
     """Sa reads duhen që çdo bazë të lexohet mesatarisht RECOMMENDED_COVERAGE herë."""
     return max(2, round(RECOMMENDED_COVERAGE * genome_length / read_length))
@@ -1066,6 +1130,7 @@ def prompt_num_reads(genome_length, read_length):
             print(f"Kujdes: nen ~{RECOMMENDED_COVERAGE}x mbulim mund te mbeten zona pa reads "
                   "dhe gjenomi te mos rindertohet i plote.")
         return count
+
 
 def parse_args(argv=None):
     ap = argparse.ArgumentParser(description='Educational DNA Overlap-Layout-Consensus Assembler (Backtracking / DFS)')
