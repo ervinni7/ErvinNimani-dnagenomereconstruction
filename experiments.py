@@ -75,3 +75,102 @@ def scalability(sizes, out):
             row['avoided_pct'] = round(100 * (1 - report['alignments'] / report['naive_oriented_comparisons']), 4)
             rows.append(row)
     return rows
+
+def parameters(out):
+    rows = []
+    for k in (9, 11, 15):
+        for min_overlap in (30, 42, 60):
+            print(f'[parametrat] k={k}, mbivendosja minimale={min_overlap}', flush=True)
+            report = run_genome(out / f'parameters_k{k}_o{min_overlap}',
+                                ['--num-reads', str(MTDNA_READS), '--k', str(k),
+                                 '--min-overlap', str(min_overlap)])
+            if report:
+                row = {'k': k, 'min_overlap': min_overlap}
+                row.update(summary(report))
+                rows.append(row)
+    return rows
+
+
+def error_rates(out):
+    rows = []
+    for rate in (0.005, 0.01, 0.02, 0.03, 0.04, 0.05):
+        print(f'[gabimet] shkalla e gabimeve {rate * 100:g}%', flush=True)
+        report = run_genome(out / f'errors_{rate}',
+                            ['--num-reads', str(MTDNA_READS), '--error-rate', str(rate)])
+        if report:
+            row = {'error_rate_pct': f'{rate * 100:g}'}
+            row.update(summary(report))
+            rows.append(row)
+    return rows
+
+
+def coverage(out):
+    rows = []
+    for cov in (5, 10, 15, 20, 25, 30):
+        reads = round(cov * MTDNA_LENGTH / READ_LENGTH)
+        print(f'[mbulimi] {cov}x = {reads} reads', flush=True)
+        report = run_genome(out / f'coverage_{cov}', ['--num-reads', str(reads)])
+        if report:
+            row = {'coverage': f'{cov}x', 'reads': reads}
+            row.update(summary(report))
+            rows.append(row)
+    return rows
+
+
+def save(name, title, rows, out, markdown):
+    """Ruan tabelën si CSV dhe e shton si tabelë Markdown."""
+    columns = COLUMNS[name]
+    with open(out / f'{name}.csv', 'w', newline='', encoding='utf-8') as f:
+        writer = csv.writer(f)
+        writer.writerow([key for key, title_ in columns])
+        for row in rows:
+            writer.writerow([row[key] for key, title_ in columns])
+    markdown.append(f'## {title}')
+    markdown.append('')
+    markdown.append('| ' + ' | '.join(label for key, label in columns) + ' |')
+    markdown.append('|' + ' --- |' * len(columns))
+    for row in rows:
+        markdown.append('| ' + ' | '.join(str(row[key]) for key, label in columns) + ' |')
+    markdown.append('')
+
+
+def main():
+    if hasattr(sys.stdout, 'reconfigure'):  # shkronjat shqipe edhe kur rezultati ruhet në skedar
+        sys.stdout.reconfigure(encoding='utf-8')
+        sys.stderr.reconfigure(encoding='utf-8')
+    ap = argparse.ArgumentParser(description='Eksperimentet e projektit (shkallëzueshmëria etj.)')
+    ap.add_argument('--only', default='all',
+                    choices=['all', 'scalability', 'parameters', 'errors', 'coverage'])
+    ap.add_argument('--sizes', default=','.join(str(s) for s in DEFAULT_SIZES),
+                    help='Numrat e reads për shkallëzueshmërinë, të ndarë me presje')
+    ap.add_argument('--output', default='results/experiments')
+    args = ap.parse_args()
+    try:
+        sizes = [int(size) for size in args.sizes.split(',')]
+    except ValueError:
+        ap.error('--sizes duhet të jetë p.sh. 1000,5000,20000')
+    longest = max(sizes) * READ_LENGTH / COVERAGE
+    if args.only in ('all', 'scalability') and longest > 1200000:
+        ap.error(f'gjenomi i E. coli ka 1.200.000 baza; maksimumi është {1200000 * COVERAGE // READ_LENGTH} reads')
+    out = Path(args.output)
+    out.mkdir(parents=True, exist_ok=True)
+    markdown = ['# Rezultatet e eksperimenteve', '']
+    if args.only in ('all', 'scalability'):
+        save('scalability', '1. Shkallëzueshmëria (E. coli, mbulim 25x)',
+             scalability(sizes, out), out, markdown)
+    if args.only in ('all', 'parameters'):
+        save('parameters', '2. Madhësia e k-merit dhe mbivendosja minimale (mtADN, 25x)',
+             parameters(out), out, markdown)
+    if args.only in ('all', 'errors'):
+        save('errors', '3. Shkalla e gabimeve të leximit (mtADN, 25x)',
+             error_rates(out), out, markdown)
+    if args.only in ('all', 'coverage'):
+        save('coverage', '4. Mbulimi (mtADN)', coverage(out), out, markdown)
+    (out / 'experiments.md').write_text('\n'.join(markdown), encoding='utf-8')
+    print()
+    print('\n'.join(markdown))
+    print(f'Tabelat u ruajtën te {out}')
+
+
+if __name__ == '__main__':
+    main()
