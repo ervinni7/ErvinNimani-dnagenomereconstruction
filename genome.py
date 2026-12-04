@@ -363,7 +363,6 @@ def build_overlap_graph(sequences, k=11, min_overlap=42, max_error=.09,
             if result:
                 real_shift, b_used, ov, identity = result
                 edges[node].append(Edge(node, other, real_shift, b_used, ov, identity, support))
-
                 edges[node].sort(key=lambda e: e.score, reverse=True)
     # Cilësia mesatare e të gjitha mbivendosjeve të gjetura (ngjashmëria e përputhjes).
     overlaps_found = 0
@@ -683,6 +682,22 @@ def banded_alignment(a, b, band, need_ops=True):
             j -= 1
     ops.reverse()
     return cost, ops
+
+def align(a, b, need_ops=True, max_cells=300000000):
+    """Përputhje globale e saktë (distanca Levenshtein + veprimet) për dy sekuenca.
+    Fillojmë me brez të ngushtë. Nëse kostoja del më e madhe se brezi, rruga më e
+    mirë mund të ketë dalë jashtë tij, prandaj e dyfishojmë brezin dhe provojmë sërish.
+    Kur kostoja <= brezi, rezultati është i njëjtë me tabelën e plotë.
+    Nëse sekuencat janë aq të ndryshme sa tabela do të kishte më shumë se `max_cells`
+    qeliza (p.sh. rindërtim i paplotë i një gjenomi të madh), kthen (None, None)."""
+    band = abs(len(a) - len(b)) + 32
+    while True:
+        if len(a) * (2 * band + 1) > max_cells:
+            return None, None
+        cost, ops = banded_alignment(a, b, band, need_ops)
+        if cost <= band or band >= len(a) + len(b):
+            return cost, ops
+        band *= 2
 
 def genome_fraction(sequence, target, k=21):
     """Sa përqind e k-merëve të target gjenden te sequence, d.m.th. sa pjesë e ADN-së
