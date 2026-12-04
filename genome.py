@@ -318,18 +318,11 @@ def approximate_overlap(a: str, b: str, estimated_shift: int,
 
 def build_overlap_graph(sequences, k=11, min_overlap=42, max_error=.09,
                         max_candidates=8, max_edges=4, stride=4):
-    """Indekson k-merët e reads në të dy orientimet (k-mer hashing, indeks i kundërt).
-    Në indeks ruhet vetëm çdo i `stride`-ti k-mer i çdo read-i; kërkimi bëhet me të
-    gjithë k-merët e read-it tjetër. Çdo mbivendosje prej >= min_overlap bazash përmban
-    gjithsesi disa k-merë të ruajtur, ndërsa memoria dhe votimi bien rreth `stride` herë.
-    Kontrollon në detaje vetëm një pjesë të vogël të çifteve kandidate.
-    Për çdo read mjaftojnë `max_edges` lidhje të mira (alternativat për DFS-në);
-    kandidatët e tjerë nuk krahasohen, që të shmangim punë të panevojshme.
-    Grafi është i drejtuar; lidhjet vlerësohen nga gjatësia dhe cilësia e përputhjes."""
+    width = max(len(s) for s in sequences) + 1
     index = defaultdict(list)
     for node, s in enumerate(sequences):
         for p in range(0, len(s) - k + 1, stride):
-            index[s[p:p+k]].append((node, p))
+            index[s[p:p+k]].append(node * width + p)
         # Heqim k-merët shumë të shpeshtë: një k-mer që shfaqet më shumë se 10 herë mbi
     # mesataren vjen nga një zonë e përsëritur (p.sh. elementet REP te E. coli, me qindra
     # kopje) dhe do të krijonte shumë çifte kandidate të rreme.
@@ -346,7 +339,8 @@ def build_overlap_graph(sequences, k=11, min_overlap=42, max_error=.09,
             occurrences = index.get(s[p:p + k], [])
             if len(occurrences) > frequency_cap:
                 continue
-            for other, q in occurrences:
+            for entry in occurrences:
+                other, q = divmod(entry, width)
                 if other // 2 == node // 2:
                     continue
                 shift = p - q
@@ -369,9 +363,18 @@ def build_overlap_graph(sequences, k=11, min_overlap=42, max_error=.09,
             if result:
                 real_shift, b_used, ov, identity = result
                 edges[node].append(Edge(node, other, real_shift, b_used, ov, identity, support))
-        edges[node].sort(key=lambda e: e.score, reverse=True)
+
+                edges[node].sort(key=lambda e: e.score, reverse=True)
+    # Cilësia mesatare e të gjitha mbivendosjeve të gjetura (ngjashmëria e përputhjes).
+    overlaps_found = 0
+    identity_sum = 0.0
+    for node_edges in edges.values():
+        for e in node_edges:
+            overlaps_found += 1
+            identity_sum += e.identity
     return edges, {'candidate_pairs': candidates_seen, 'alignments': comparisons,
-                   'overlaps': sum(len(v) for v in edges.values()),
+                   'overlaps': overlaps_found,
+                   'mean_overlap_identity': round(identity_sum / overlaps_found, 5) if overlaps_found else None,
                    'naive_oriented_comparisons': len(sequences) * (len(sequences) - 2)}
 
 def dfs_backtracking(sequences, edges, tolerance=10, max_steps=None):
@@ -385,16 +388,8 @@ def dfs_backtracking(sequences, edges, tolerance=10, max_steps=None):
          me rrugën më të mirë të gjetur deri tani.
       3. Kthehemi mbrapa (backtracking): heqim read-in e fundit dhe provojmë
          alternativën tjetër. Ndryshe nga greedy, nëse një zgjedhje të çon në
-         rrugë pa dalje, algoritmi nuk ngec, por provon rrugët e tjera.
+         rrugë pa dalje, algoritmi nuk ngec, por provon rrugët e tjera."""
 
-    Krasitja (pruning): brenda të njëjtit kërkim (nga e njëjta pikë fillimi) çdo read
-    vizitohet vetëm një herë, si te DFS-ja klasike, sepse vazhdimet prej tij janë
-    provuar tashmë. Kjo e mban kohën lineare dhe pengon që rruga të kalojë dy herë
-    nëpër një zonë të përsëritur (gjë që do ta zgjaste ADN-në artificialisht).
-    Një read i vizituar nga një kërkim i mëparshëm rivizitohet vetëm nëse tani
-    arrijmë me rrugë qartësisht më të gjatë (më shumë se `tolerance` baza; dallimet
-    e vogla vijnë nga gabimet e leximit), p.sh. kur fillimi i parë s'ishte fillimi i ADN-së.
-    `max_steps` siguron që kërkimi të përfundojë gjithmonë."""
     if max_steps is None:
         max_steps = 100 * len(sequences)  # kufi sigurie, shumë më i madh se nevoja
     # Numërojmë lidhjet hyrëse: reads pa lidhje hyrëse janë fillime të mundshme të ADN-së.
@@ -602,7 +597,7 @@ def polish(backbone, reads, k=12, max_error=.15):
         # Reads që kalojnë mbi hapësirën i mund të mbështesin një sekuencë të shtuar.
         if i in insert_votes:
             inserted, count = insert_votes[i].most_common(1)[0]
-            if count > gap_cover[i] / 2 and (i < n or count > 1):
+            if count > gap_cover[i] / 2 and count >1:
                 output.append(inserted)
                 corrections += len(inserted)
         if i == n:
@@ -968,7 +963,8 @@ def format_terminal_report(report: dict, output_dir: str = 'results') -> str:
     aligned = report.get('alignments')
     if naive and aligned is not None:
         item('Krahasime të shmangura', f'{max(0, (1 - aligned / naive) * 100):.2f}%')
-    item('Lidhje overlap në graf', num(report.get('overlaps')))
+        item('Lidhje overlap në graf', num(report.get('overlaps')))
+    item('Cilësia mesatare e mbivendosjeve', percent(report.get('mean_overlap_identity')))
     item('Cilësia mesatare e backbone', percent(report.get('mean_path_overlap_identity')))
     item('Editime mesatare gjatë mapping', num(report.get('mean_alignment_edits'), 3))
     item('Korrigjime nga konsensusi', num(report.get('consensus_changes')))
