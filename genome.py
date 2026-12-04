@@ -1055,3 +1055,73 @@ def prompt_num_reads(genome_length, read_length):
             print(f"Kujdes: nen ~{RECOMMENDED_COVERAGE}x mbulim mund te mbeten zona pa reads "
                   "dhe gjenomi te mos rindertohet i plote.")
         return count
+
+def parse_args(argv=None):
+    ap = argparse.ArgumentParser(description='Educational DNA Overlap-Layout-Consensus Assembler (Backtracking / DFS)')
+    ap.add_argument('--genome', default=str(DEFAULT_GENOME),
+                    help='Real genome FASTA used to simulate reads (default: human mtDNA NC_012920.1)')
+    ap.add_argument('--genome-length', type=int, default=None,
+                    help='Use only the first N bases of the genome (e.g. for scalability tests)')
+    ap.add_argument('--reads', help='FASTA or FASTQ reads instead of simulation')
+    ap.add_argument('--reference', help='Optional reference FASTA for variant reporting')
+    ap.add_argument('--truth', help='Optional truth FASTA for evaluation ONLY')
+    ap.add_argument('--output', default='results', help='Output directory')
+    ap.add_argument('--json', action='store_true',
+                    help='Print raw JSON instead of the formatted terminal report')
+    ap.add_argument('--num-reads', type=int, default=None,
+                    help='Number of simulated reads; if omitted, ask in terminal')
+    ap.add_argument('--read-length', type=int, default=115, help='Average simulated read length')
+    ap.add_argument('--length-spread', type=int, default=15,
+                    help='Simulated read lengths vary in read-length +/- this value')
+    ap.add_argument('--error-rate', type=float, default=.01)
+    ap.add_argument('--indel-rate', type=float, default=.0015)
+    ap.add_argument('--duplicate-rate', type=float, default=.05,
+                    help='Fraction of simulated reads that are exact duplicates (e.g. PCR)')
+    ap.add_argument('--coverage-variation', type=float, default=.2,
+                    help='Coverage of each 1 kb block varies between (1 - v) and (1 + v) times the average')
+    ap.add_argument('--seed', type=int, default=7)
+    ap.add_argument('--k', type=int, default=11)
+    ap.add_argument('--min-overlap', type=int, default=42)
+    ap.add_argument('--max-overlap-error', type=float, default=.09)
+    ap.add_argument('--max-candidates', type=int, default=8)
+    args = ap.parse_args(argv)
+    # Në modalitetin FASTA/FASTQ, reads vijnë nga skedari, prandaj nuk lexojmë gjenomin dhe nuk bëjmë pyetje.
+    if not args.reads:
+        if not Path(args.genome).is_file():
+            ap.error(f'Genome FASTA not found: {args.genome}')
+        try:
+            genome_name, genome, removed = read_genome(Path(args.genome))
+        except ValueError as error:
+            ap.error(str(error))
+        genome_length = len(genome)
+        if args.genome_length is not None:
+            if not 200 <= args.genome_length <= len(genome):
+                ap.error(f'--genome-length must be between 200 and {len(genome)}')
+            genome_length = args.genome_length
+        if not 0 <= args.length_spread < args.read_length - args.min_overlap:
+            ap.error('--length-spread must keep every read longer than --min-overlap')
+        if not args.read_length + args.length_spread < genome_length:
+            ap.error('--read-length must be shorter than the genome')
+        if not (0 <= args.error_rate < .5 and 0 <= args.indel_rate < .5
+                and 0 <= args.duplicate_rate < 1 and 0 <= args.coverage_variation < 1):
+            ap.error('rates must be >= 0 (error/indel below 0.5, duplicate/coverage variation below 1)')
+        if args.num_reads is None:
+            args.num_reads = prompt_num_reads(genome_length, args.read_length)
+        elif args.num_reads < 2:
+            ap.error('--num-reads must be at least 2')
+    return args
+
+if __name__ == '__main__':
+    # Në Windows, kur rezultati ruhet në skedar (p.sh. > rezultati.txt), Python përdor
+    # kodimin cp1252 që nuk i njeh vijat e kornizës së raportit; prandaj kalojmë në UTF-8.
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8')
+    args = parse_args()
+    try:
+        report = run(args)
+    except (ValueError, OSError) as error:
+        sys.exit(f'Gabim: {error}')
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(format_terminal_report(report, args.output))
