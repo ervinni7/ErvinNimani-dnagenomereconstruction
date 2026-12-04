@@ -1,0 +1,4 @@
+# Rezultatet krijohen nga programi në çdo ekzekutim
+results/
+__pycache__/
+*.pyc
