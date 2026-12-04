@@ -1022,3 +1022,36 @@ def format_terminal_report(report: dict, output_dir: str = 'results') -> str:
     lines.append('  ' + '─' * 62)
     lines.append('')
     return '\n'.join(lines)
+
+def recommended_reads(genome_length, read_length):
+    """Sa reads duhen që çdo bazë të lexohet mesatarisht RECOMMENDED_COVERAGE herë."""
+    return max(2, round(RECOMMENDED_COVERAGE * genome_length / read_length))
+
+
+def prompt_num_reads(genome_length, read_length):
+    """Pyet në terminal sa reads të simuluara dëshiron përdoruesi."""
+    default = recommended_reads(genome_length, read_length)
+    print(f"Gjenomi real: {genome_length} bp")
+    print(f"Rekomandohen rreth {default} reads (mbulim ~{RECOMMENDED_COVERAGE}x).")
+    while True:
+        try:
+            answer = input(f"Sa reads deshiron te perdoresh? (minimum 2, Enter = {default}): ").strip()
+        except EOFError:
+            # Në ekzekutim automatik pa input, përdorim numrin e rekomanduar të reads.
+            print(f"Nuk ka input nga terminali. Po perdoren {default} reads.")
+            return default
+
+        if not answer:
+            return default
+        try:
+            count = int(answer)
+        except ValueError:
+            print(f"Gabim: shkruaj nje numer te plote, p.sh. 1000 ose {default}.")
+            continue
+        if count < 2:
+            print("Gabim: duhen te pakten 2 reads.")
+            continue
+        if count < default:
+            print(f"Kujdes: nen ~{RECOMMENDED_COVERAGE}x mbulim mund te mbeten zona pa reads "
+                  "dhe gjenomi te mos rindertohet i plote.")
+        return count
