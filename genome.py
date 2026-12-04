@@ -991,7 +991,6 @@ def format_terminal_report(report: dict, output_dir: str = 'results') -> str:
         '',
         '  ╔' + '═' * 62 + '╗',
         '  ║' + 'DNA GENOME RECONSTRUCTION'.center(62) + '║',
-        '  ║' + 'Backtracking / DFS'.center(62) + '║',
         '  ╚' + '═' * 62 + '╝',
     ]
 
