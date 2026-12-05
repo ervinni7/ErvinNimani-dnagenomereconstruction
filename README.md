@@ -4,7 +4,7 @@ bashkësi e madhe *reads* të shkurtra, të parenditura dhe me gabime, me qasjen
 **Overlap–Layout–Consensus** dhe **DFS / Backtracking** në grafin e mbivendosjeve.
 
 Rezultati kryesor: ADN-ja mitokondriale reale e njeriut (16.569 bp) rindërtohet nga 3.602
-reads me gabime **pa asnjë gabim**, me të 10 mutacionet e gjetura saktë, për ≈ 40 sekonda
+reads me gabime **pa asnjë gabim**, me të 10 mutacionet e gjetura saktë, për ≈ 15 sekonda
 dhe ≈ 52 MiB RAM. Te gjenomi i E. coli rindërtimi mbetet pa gabime deri në 230.000 baza
 (50.000 reads); më tej e kufizojnë përsëritjet më të gjata se reads.
 
