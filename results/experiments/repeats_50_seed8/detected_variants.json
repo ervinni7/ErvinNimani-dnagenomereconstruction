@@ -1,0 +1,62 @@
+[
+  {
+    "type": "SNP",
+    "position": 2245,
+    "ref": "A",
+    "alt": "G"
+  },
+  {
+    "type": "SNP",
+    "position": 2909,
+    "ref": "G",
+    "alt": "C"
+  },
+  {
+    "type": "SNP",
+    "position": 5086,
+    "ref": "T",
+    "alt": "A"
+  },
+  {
+    "type": "INS",
+    "position": 7833,
+    "ref": "-",
+    "alt": "G"
+  },
+  {
+    "type": "SNP",
+    "position": 11350,
+    "ref": "T",
+    "alt": "A"
+  },
+  {
+    "type": "DEL",
+    "position": 13875,
+    "ref": "A",
+    "alt": "-"
+  },
+  {
+    "type": "SNP",
+    "position": 14962,
+    "ref": "C",
+    "alt": "A"
+  },
+  {
+    "type": "SNP",
+    "position": 15315,
+    "ref": "G",
+    "alt": "C"
+  },
+  {
+    "type": "SNP",
+    "position": 16083,
+    "ref": "T",
+    "alt": "A"
+  },
+  {
+    "type": "SNP",
+    "position": 16466,
+    "ref": "A",
+    "alt": "T"
+  }
+]
