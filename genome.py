@@ -21,6 +21,14 @@ DEFAULT_GENOME = Path(__file__).resolve().parent / 'mtADN_njeriut.fasta'
 RECOMMENDED_COVERAGE = 25
 # Cilësia (Phred) që u jepet bazave kur reads vijnë pa cilësi (skedar FASTA).
 DEFAULT_QUALITY = 30
+# Rindërtimi krahasohet bazë për bazë me ADN-në e vërtetë ose me referencën vetëm kur është
+# i plotë: gjatësia e tij mund të ndryshojë prej tyre më së shumti kaq baza.
+MAX_DIFFERENCE = 50
+# Kufijtë e hyrjes. Gjenomi i simulimit duhet të ketë vend për mutacionet (larg skajeve dhe
+# larg njëri-tjetrit). k-merët shumë të shkurtër përputhen rastësisht me pothuajse çdo read:
+# indeksi nuk do të filtronte asgjë dhe ndërtimi i grafit do të zgjaste jashtëzakonisht shumë.
+MIN_GENOME = 250
+MIN_K = 8
 
 
 def reverse_complement(s: str) -> str:
@@ -157,8 +165,8 @@ def simulate(reference, n_reads=3600, read_length=115, error_rate=.01,
             sites.append(pos)
         if len(sites) == min(10, max(3, genome_length // 140)):
             break
-    if len(sites) < 3:
-        raise ValueError('Genome must have at least 200 bases')
+    if len(sites) < 3:  # nuk ndodh kur gjenomi ka të paktën MIN_GENOME baza
+        raise ValueError(f'Genome must have at least {MIN_GENOME} bases')
     ins_pos, del_pos = sites[:2]
     snp_positions = set(sites[2:])
     true_variants = []
@@ -258,8 +266,9 @@ def hamming_overlap(a: str, b: str, shift: int, min_overlap: int, max_mismatch=.
     e votuar nga k-merët, pa shtime/fshirje, duke numëruar vetëm bazat e ndryshme (distanca
     Hamming). Shumica e mbivendosjeve kanë vetëm zëvendësime, prandaj për to kjo mjafton dhe
     është shumë herë më e shpejtë se programimi dinamik. Pranohet vetëm kur ndryshimet janë
-    shumë pak dhe 3 bazat e fundit përputhen (një shtim ose fshirje afër fundit do t'i prishte);
-    rastet e tjera i lihen programimit dinamik.
+    shumë pak (më së shumti pjesa `max_mismatch` e mbivendosjes) dhe 3 bazat e fundit
+    përputhen (një shtim ose fshirje afër fundit do t'i prishte); rastet e tjera i lihen
+    programimit dinamik.
     Kthen (zhvendosja, baza të përdorura nga B, mbivendosja, ngjashmëria) ose None."""
     overlap = len(a) - shift
     if shift < 3 or overlap < min_overlap or len(b) - overlap < 3:
@@ -397,7 +406,10 @@ def build_overlap_graph(sequences, k=11, min_overlap=42, max_error=.09,
                 break
             comparisons += 1
             # Së pari rruga e shpejtë (vetëm zëvendësime); programimi dinamik vetëm kur duhet.
-            result = hamming_overlap(s, sequences[other], shift, min_overlap)
+            # Edhe rruga e shpejtë e respekton gabimin e lejuar (max_error), kur ai është
+            # më i vogël se kufiri i saj prej 2,5%.
+            result = hamming_overlap(s, sequences[other], shift, min_overlap,
+                                     min(.025, max_error))
             if result is None:
                 dp_comparisons += 1
                 result = approximate_overlap(s, sequences[other], shift, min_overlap, max_error)
@@ -433,8 +445,10 @@ def dfs_backtracking(sequences, edges, tolerance=10, max_steps=None):
 
     Krasitja (pruning): brenda të njëjtit kërkim (nga e njëjta pikë fillimi) çdo read
     vizitohet vetëm një herë, si te DFS-ja klasike, sepse vazhdimet prej tij janë
-    provuar tashmë. Kjo e mban kohën lineare dhe pengon që rruga të kalojë dy herë
-    nëpër një zonë të përsëritur (gjë që do ta zgjaste ADN-në artificialisht).
+    provuar tashmë. Kjo e mban kohën lineare. Rruga nuk e përdor të njëjtin read dy
+    herë, por mund të kalojë dy herë nëpër të njëjtën zonë me reads të tjera, kur një
+    përsëritje sa një read ose më e gjatë e lidh fundin e zonës me fillimin e saj
+    (shih testin e përsëritjeve te experiments.py).
     Një read i vizituar nga një kërkim i mëparshëm rivizitohet vetëm nëse tani
     arrijmë me rrugë qartësisht më të gjatë (më shumë se `tolerance` baza; dallimet
     e vogla vijnë nga gabimet e leximit), p.sh. kur fillimi i parë s'ishte fillimi i ADN-së.
@@ -582,7 +596,8 @@ def polish(backbone, reads, k=12, max_error=.15):
     përbashkët dhe e përputhim vetëm një herë.
     Vota e çdo baze peshohet me cilësinë e saj (Phred): bazat me cilësi të ulët,
     që shpesh janë gabime leximi, ndikojnë më pak se bazat e sigurta.
-    Kështu korrigjohen gabimet e leximit dhe ruhen mutacionet e vërteta."""
+    Kështu korrigjohen gabimet e leximit dhe ruhen mutacionet e vërteta.
+    Te skajet hiqen edhe bazat e tepërta që i ka vetëm read-i i parë ose i fundit i rrugës."""
     n = len(backbone)
     idx = defaultdict(list)
     for j in range(n - k + 1):
@@ -636,6 +651,16 @@ def polish(backbone, reads, k=12, max_error=.15):
                 del_votes[pos] += 1
             else:
                 ins_per_gap[pos] = ins_per_gap.get(pos, '') + best_read[read_i]
+        # Skajet e backbone-it vijnë nga një read i vetëm (i pari ose i fundit i rrugës),
+        # prandaj një gabim leximi aty mund të lërë 1-3 baza të tepërta. Një read që fillon
+        # (ose mbaron) deri në 3 baza larg skajit voton që bazat jashtë tij të hiqen; ato
+        # hiqen vetëm kur këto vota janë më shumë se reads që i mbështesin (shih më poshtë).
+        if start <= 3:
+            for pos in range(start):
+                del_votes[pos] += 1
+        if end >= n - 3:
+            for pos in range(end, n):
+                del_votes[pos] += 1
         for gap in range(max(0, start + 1), min(n, end) + 1):
             gap_cover[gap] += 1
         for gap in ins_per_gap:
@@ -655,6 +680,8 @@ def polish(backbone, reads, k=12, max_error=.15):
                 corrections += len(inserted)
         if i == n:
             break
+        # Baza hiqet kur votat për heqjen e saj janë më shumë se reads që e kanë atë
+        # (dhe të paktën 2 vota: një read i vetëm nuk e ndryshon kurrë konsensusin).
         if del_votes[i] > cover[i] and del_votes[i] > 1:
             corrections += 1
             continue
@@ -786,11 +813,39 @@ def orient_like(sequence, target, k=15):
     return sequence if forward_hits >= reverse_hits else reverse
 
 
+def same_order(sequence, target, k=21, step=50, max_jump=MAX_DIFFERENCE):
+    """Kontroll i shpejtë para përputhjes globale: a vijnë pjesët e sekuencës në të njëjtin
+    rend si te target? Çdo `step` baza marrim një k-mer të sekuencës dhe, nëse ai shfaqet
+    vetëm një herë te target, shohim ku ndodhet atje. Te një rindërtim i saktë (edhe kur
+    është i paplotë) zhvendosja (pozicioni te target - pozicioni te sekuenca) ndryshon vetëm
+    pak, nga shtimet/fshirjet. Një kërcim i madh do të thotë se një pjesë është në vend të
+    gabuar ose është përsëritur dy herë; atëherë përputhja globale nuk ka kuptim dhe do të
+    zgjaste shumë (tabela DP me qindra milionë qeliza)."""
+    position = {}
+    for i in range(len(target) - k + 1):
+        kmer = target[i:i + k]
+        position[kmer] = -1 if kmer in position else i  # -1: k-mer i përsëritur te target
+    previous = None
+    for i in range(0, len(sequence) - k + 1, step):
+        p = position.get(sequence[i:i + k], -1)
+        if p == -1:
+            continue  # k-mer që mungon ose që nuk është unik te target
+        if previous is not None and abs((p - i) - previous) > max_jump:
+            return False
+        previous = p - i
+    return True
+
+
 def find_variants(reference, sequence):
     """Gjen dallimet e ADN-së së rindërtuar kundrejt referencës (nëse jepet).
     Përdor përputhjen globale (align) dhe bashkon shtimet/fshirjet e njëpasnjëshme.
     Në zona të përsëritura, pozicioni i shtimit/fshirjes mund të mos jetë unik.
-    Kthen None kur rindërtimi është shumë i ndryshëm nga referenca për t'u krahasuar."""
+    Kthen None kur rindërtimi është i paplotë ose shumë i ndryshëm nga referenca për t'u
+    krahasuar bazë për bazë."""
+    if abs(len(sequence) - len(reference)) > MAX_DIFFERENCE:
+        return None  # rindërtim i paplotë: pjesa që mungon do të dilte si qindra variante të rreme
+    if not same_order(sequence, reference):
+        return None  # pjesë në rend të gabuar: krahasimi bazë për bazë nuk ka kuptim
     cost, ops = align(reference, sequence)
     if ops is None:
         return None
@@ -926,8 +981,15 @@ def run(args):
     # k-merë të përbashkët dhe pastaj llogarisim distancën e saktë të editimit.
     if truth:
         sequence = orient_like(sequence, truth)
-        distance = align(sequence, truth, need_ops=False)[0]
+        # Distanca e editimit llogaritet vetëm kur rindërtimi është i plotë (gjatësia
+        # ndryshon deri në MAX_DIFFERENCE baza) dhe pjesët e tij janë në rendin e duhur.
+        # Përndryshe rindërtimi është i paplotë ose i gabuar: përputhja globale do të
+        # zgjaste shumë dhe numri i saj do të tregonte vetëm sa baza mungojnë.
+        in_order = same_order(sequence, truth)
+        complete = abs(len(sequence) - len(truth)) <= MAX_DIFFERENCE
+        distance = align(sequence, truth, need_ops=False)[0] if in_order and complete else None
         report['truth_length'] = len(truth)
+        report['parts_in_order'] = in_order
         report['genome_fraction_pct'] = genome_fraction(sequence, truth)
         report['edit_distance_to_truth'] = distance
         report['accuracy_pct'] = (None if distance is None else
@@ -937,8 +999,11 @@ def run(args):
         sequence = orient_like(sequence, reference)
     detected = find_variants(reference, sequence) if reference else None
     if reference and detected is None:
-        report['variants_note'] = 'skipped: reconstruction too different from the reference'
-    if detected is not None:
+        report['variants_note'] = 'skipped: reconstruction incomplete or too different from the reference'
+    if detected is None:
+        # Pa raport variantesh në këtë ekzekutim: fshijmë atë të një ekzekutimi të mëparshëm.
+        (out/'detected_variants.json').unlink(missing_ok=True)
+    else:
         (out/'detected_variants.json').write_text(json.dumps(detected, indent=2))
         report['variants_reported'] = len(detected)
         if not args.reads:  # vetëm simulimi ka mutacione të vërteta të njohura paraprakisht
@@ -1003,8 +1068,10 @@ def format_terminal_report(report: dict, output_dir: str = 'results') -> str:
     distance = report.get('edit_distance_to_truth')
     if distance == 0:
         item('Statusi', 'SAKTË - pa gabime ndaj ADN-së së vërtetë')
+    elif report.get('parts_in_order') is False:
+        item('Statusi', 'I GABUAR - pjesë në rend të gabuar ose të përsëritura')
     elif distance is None and report.get('truth_length') is not None:
-        item('Statusi', 'I PAPLOTË - shumë ndryshe nga ADN-ja e vërtetë')
+        item('Statusi', 'I PAPLOTË - gjatësia ndryshon shumë nga ADN-ja e vërtetë')
     elif distance is not None:
         item('Statusi', 'PËRFUNDUAR - ka dallime nga ADN-ja e vërtetë')
     else:
@@ -1064,7 +1131,7 @@ def format_terminal_report(report: dict, output_dir: str = 'results') -> str:
 
     section('04  MUTACIONET')
     if report.get('variants_note'):
-        item('Statusi', 'U anashkalua - rindërtimi ndryshon shumë nga referenca')
+        item('Statusi', 'U anashkalua - rindërtimi është i paplotë ose shumë ndryshe nga referenca')
     elif report.get('variants_reported') is None:
         item('Statusi', 'Nuk ka referencë për krahasim')
     else:
@@ -1148,18 +1215,33 @@ def parse_args(argv=None):
     ap.add_argument('--read-length', type=int, default=115, help='Average simulated read length')
     ap.add_argument('--length-spread', type=int, default=15,
                     help='Simulated read lengths vary in read-length +/- this value')
-    ap.add_argument('--error-rate', type=float, default=.01)
-    ap.add_argument('--indel-rate', type=float, default=.0015)
+    ap.add_argument('--error-rate', type=float, default=.01,
+                    help='Substitution error rate of the simulated reads (0 to below 0.5)')
+    ap.add_argument('--indel-rate', type=float, default=.0015,
+                    help='Insertion/deletion error rate of the simulated reads (0 to below 0.5)')
     ap.add_argument('--duplicate-rate', type=float, default=.05,
                     help='Fraction of simulated reads that are exact duplicates (e.g. PCR)')
     ap.add_argument('--coverage-variation', type=float, default=.2,
                     help='Coverage of each 1 kb block varies between (1 - v) and (1 + v) times the average')
-    ap.add_argument('--seed', type=int, default=7)
-    ap.add_argument('--k', type=int, default=11)
-    ap.add_argument('--min-overlap', type=int, default=42)
-    ap.add_argument('--max-overlap-error', type=float, default=.09)
-    ap.add_argument('--max-candidates', type=int, default=8)
+    ap.add_argument('--seed', type=int, default=7, help='Random seed of the simulation')
+    ap.add_argument('--k', type=int, default=11,
+                    help=f'k-mer size of the index (at least {MIN_K})')
+    ap.add_argument('--min-overlap', type=int, default=42,
+                    help='Minimum overlap between two reads, in bases (at least 1)')
+    ap.add_argument('--max-overlap-error', type=float, default=.09,
+                    help='Allowed error rate inside an overlap (0 to below 0.5)')
+    ap.add_argument('--max-candidates', type=int, default=8,
+                    help='Candidate reads compared in detail for each read (at least 1)')
     args = ap.parse_args(argv)
+    # Parametrat e algoritmit kontrollohen në të dy modalitetet (simulim dhe reads nga skedari).
+    if args.k < MIN_K:
+        ap.error(f'--k must be at least {MIN_K}')
+    if args.min_overlap < 1:
+        ap.error('--min-overlap must be at least 1')
+    if not 0 <= args.max_overlap_error < .5:
+        ap.error('--max-overlap-error must be at least 0 and below 0.5')
+    if args.max_candidates < 1:
+        ap.error('--max-candidates must be at least 1')
     # Në modalitetin FASTA/FASTQ, reads vijnë nga skedari, prandaj nuk lexojmë gjenomin dhe nuk bëjmë pyetje.
     if not args.reads:
         if not Path(args.genome).is_file():
@@ -1168,10 +1250,12 @@ def parse_args(argv=None):
             genome_name, genome, removed = read_genome(Path(args.genome))
         except ValueError as error:
             ap.error(str(error))
+        if len(genome) < MIN_GENOME:
+            ap.error(f'The genome must have at least {MIN_GENOME} bases')
         genome_length = len(genome)
         if args.genome_length is not None:
-            if not 200 <= args.genome_length <= len(genome):
-                ap.error(f'--genome-length must be between 200 and {len(genome)}')
+            if not MIN_GENOME <= args.genome_length <= len(genome):
+                ap.error(f'--genome-length must be between {MIN_GENOME} and {len(genome)}')
             genome_length = args.genome_length
         if not 0 <= args.length_spread < args.read_length - args.min_overlap:
             ap.error('--length-spread must keep every read longer than --min-overlap')
