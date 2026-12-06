@@ -351,6 +351,5 @@ krahasimi bazë për bazë i një rindërtimi të tillë zgjaste deri në 2 orë
 | `genome.py` | Programi kryesor (simulimi, rindërtimi, raporti) |
 | `experiments.py` | Eksperimentet e shkallëzueshmërisë, parametrave, gabimeve, mbulimit dhe përsëritjeve |
 | `mtADN_njeriut.fasta`, `ecoli_K12_1200kb.fasta` | Gjenomet reale (NCBI) |
-| `requirements.txt` | Libraria `psutil` për matjen e memories |
 | `.gitignore` | Përjashton skedarët e përkohshëm të Python-it |
 | `results/` | Rezultatet e ekzekutimit të parazgjedhur dhe tabelat e eksperimenteve (shih [Raporti dhe skedarët e rezultateve](#raporti-dhe-skedarët-e-rezultateve)) |
