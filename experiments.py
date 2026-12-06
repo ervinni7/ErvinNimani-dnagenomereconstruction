@@ -1,3 +1,13 @@
+"""Eksperimentet e projektit .
+
+  1. Shkallëzueshmëria: rriten njëkohësisht reads dhe gjatësia e ADN-së (mbulim 25x)
+     te gjenomi real i E. coli; maten koha, memoria, krahasimet dhe saktësia.
+  2. Parametrat: ndikimi i madhësisë së k-merit dhe i mbivendosjes minimale (mtADN).
+  3. Gabimet e leximit: saktësia kur rritet shkalla e gabimeve (mtADN).
+  4. Mbulimi: saktësia kur ndryshon numri i reads për të njëjtin gjenom (mtADN).
+  5. Përsëritjet: një pjesë e mtADN-së kopjohet në tri vende; matet deri në çfarë
+     gjatësie të përsëritjes ADN-ja rindërtohet ende saktë (3 seeds për çdo gjatësi).
+"""
 import argparse
 import csv
 import json
@@ -6,6 +16,8 @@ import sys
 import time
 from pathlib import Path
 
+from genome import read_genome, write_fasta  # për të krijuar ADN-në me përsëritje
+
 HERE = Path(__file__).resolve().parent
 ECOLI = HERE / 'ecoli_K12_1200kb.fasta'  # 1.200.000 bazat e para të E. coli K-12 (NC_000913.3)
 MTDNA_LENGTH = 16568                       # mtADN pa 'N'-në
@@ -13,22 +25,30 @@ COVERAGE = 25                              # i njëjti mbulim për çdo madhësi
 READ_LENGTH = 115                          # gjatësia mesatare e reads (si te genome.py)
 MTDNA_READS = 3602                         # reads për mtADN me mbulim 25x
 DEFAULT_SIZES = [1000, 2000, 5000, 10000, 20000, 50000, 100000, 200000]
+MTDNA = HERE / 'mtADN_njeriut.fasta'       # ADN mitokondriale e njeriut (NC_012920.1)
+REPEAT_LENGTHS = [0, 50, 100, 200, 500, 1000]  # 0 = pa përsëritje (prova e kontrollit)
+REPEAT_SEEDS = [7, 8, 9]                   # çdo gjatësi provohet me 3 simulime të ndryshme
 
 # Kolonat e tabelave: (çelësi, titulli).
 COMMON = [('time_s', 'Koha (s)'), ('memory_mib', 'Memoria (MiB)'),
-          ('candidate_pairs', 'Çifte kandidate'), ('alignments', 'Krahasime DP'),
+          ('candidate_pairs', 'Çifte kandidate'), ('alignments', 'Krahasime alignment'),
           ('reads_used_pct', 'Reads të përdorura (%)'), ('accuracy_pct', 'Saktësia (%)'),
           ('edit_distance', 'Edit distance'), ('mutations', 'Mutacione')]
 COLUMNS = {
     'scalability': [('reads', 'Reads'), ('genome_bp', 'ADN (bp)'), ('time_s', 'Koha (s)'),
                     ('ms_per_read', 'ms / read'), ('memory_mib', 'Memoria (MiB)'),
-                    ('candidate_pairs', 'Çifte kandidate'), ('alignments', 'Krahasime DP'),
+                    ('candidate_pairs', 'Çifte kandidate'), ('alignments', 'Krahasime alignment'),
                     ('naive', 'Krahasime pa indeks'), ('avoided_pct', 'Të shmangura (%)'),
                     ('fraction_pct', 'ADN e rindërtuar (%)'), ('accuracy_pct', 'Saktësia (%)'),
                     ('edit_distance', 'Edit distance'), ('mutations', 'Mutacione')],
     'parameters': [('k', 'k'), ('min_overlap', 'Mbivendosja min.')] + COMMON,
     'errors': [('error_rate_pct', 'Gabime leximi (%)')] + COMMON,
     'coverage': [('coverage', 'Mbulimi'), ('reads', 'Reads')] + COMMON,
+    'repeats': [('repeat_bp', 'Përsëritja (bp)'), ('seed', 'Seed'), ('genome_bp', 'ADN (bp)'),
+                ('reads', 'Reads'), ('length_bp', 'Gjatësia e rindërtuar (bp)'),
+                ('in_order', 'Pjesët në rend'), ('fraction_pct', 'ADN e rindërtuar (%)'),
+                ('accuracy_pct', 'Saktësia (%)'), ('edit_distance', 'Edit distance'),
+                ('mutations', 'Mutacione')],
 }
 
 
@@ -76,6 +96,7 @@ def scalability(sizes, out):
             rows.append(row)
     return rows
 
+
 def parameters(out):
     rows = []
     for k in (9, 11, 15):
@@ -117,6 +138,35 @@ def coverage(out):
     return rows
 
 
+def repeats(out):
+    """Pjesa e mtADN-së me gjatësi R që fillon te baza 2.000 kopjohet edhe te bazat 8.000
+    dhe 13.000, pra ADN-ja ka 3 kopje identike të saj. Një read brenda një kopjeje nuk
+    tregon nga cila kopje vjen; matet deri në çfarë gjatësie ADN-ja rindërtohet ende saktë.
+    Mutacionet e simuluara mund të bien edhe brenda një kopjeje, si te ADN-ja e vërtetë."""
+    mtdna = read_genome(MTDNA)[1]  # vetëm bazat A, C, G, T (16.568)
+    rows = []
+    for length in REPEAT_LENGTHS:
+        segment = mtdna[2000:2000 + length]
+        genome = mtdna[:8000] + segment + mtdna[8000:13000] + segment + mtdna[13000:]
+        genome_file = out / f'repeats_{length}.fasta'
+        write_fasta(genome_file, [(f'mtADN_me_perseritje_{length}bp', genome)])
+        reads = round(COVERAGE * len(genome) / READ_LENGTH)  # mbulimi mbetet 25x
+        for seed in REPEAT_SEEDS:
+            print(f'[përsëritjet] {length} bp, seed {seed}', flush=True)
+            report = run_genome(out / f'repeats_{length}_seed{seed}',
+                                ['--genome', str(genome_file), '--num-reads', str(reads),
+                                 '--seed', str(seed)])
+            if report:
+                row = {'repeat_bp': length, 'seed': seed, 'genome_bp': len(genome),
+                       'reads': reads, 'length_bp': report['reconstruction_length'],
+                       'in_order': 'po' if report.get('parts_in_order') else 'jo'}
+                row.update(summary(report))
+                rows.append(row)
+        # Kjo ADN ruhet edhe si reference.fasta te çdo provë, prandaj kopja e përkohshme fshihet.
+        genome_file.unlink()
+    return rows
+
+
 def save(name, title, rows, out, markdown):
     """Ruan tabelën si CSV dhe e shton si tabelë Markdown."""
     columns = COLUMNS[name]
@@ -130,7 +180,8 @@ def save(name, title, rows, out, markdown):
     markdown.append('| ' + ' | '.join(label for key, label in columns) + ' |')
     markdown.append('|' + ' --- |' * len(columns))
     for row in rows:
-        markdown.append('| ' + ' | '.join(str(row[key]) for key, label in columns) + ' |')
+        markdown.append('| ' + ' | '.join('–' if row[key] is None else str(row[key])
+                                         for key, label in columns) + ' |')
     markdown.append('')
 
 
@@ -140,7 +191,7 @@ def main():
         sys.stderr.reconfigure(encoding='utf-8')
     ap = argparse.ArgumentParser(description='Eksperimentet e projektit (shkallëzueshmëria etj.)')
     ap.add_argument('--only', default='all',
-                    choices=['all', 'scalability', 'parameters', 'errors', 'coverage'])
+                    choices=['all', 'scalability', 'parameters', 'errors', 'coverage', 'repeats'])
     ap.add_argument('--sizes', default=','.join(str(s) for s in DEFAULT_SIZES),
                     help='Numrat e reads për shkallëzueshmërinë, të ndarë me presje')
     ap.add_argument('--output', default='results/experiments')
@@ -166,10 +217,16 @@ def main():
              error_rates(out), out, markdown)
     if args.only in ('all', 'coverage'):
         save('coverage', '4. Mbulimi (mtADN)', coverage(out), out, markdown)
-    (out / 'experiments.md').write_text('\n'.join(markdown), encoding='utf-8')
+    if args.only in ('all', 'repeats'):
+        save('repeats', '5. Përsëritjet (mtADN me 3 kopje të së njëjtës pjesë, 25x)',
+             repeats(out), out, markdown)
+    # Me --only ekzekutohet vetëm një eksperiment, prandaj tabela ruhet në skedar më vete,
+    # që experiments.md me të gjitha tabelat të mos mbishkruhet.
+    name = 'experiments.md' if args.only == 'all' else f'experiments_{args.only}.md'
+    (out / name).write_text('\n'.join(markdown), encoding='utf-8')
     print()
     print('\n'.join(markdown))
-    print(f'Tabelat u ruajtën te {out}')
+    print(f'Tabelat u ruajtën te {out / name}')
 
 
 if __name__ == '__main__':
